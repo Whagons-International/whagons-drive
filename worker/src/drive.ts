@@ -8,6 +8,8 @@ import {
   sql,
   found,
   input,
+  parse,
+  unescapePath,
   bytes,
   digest,
   uuid,
@@ -24,7 +26,7 @@ import { content, entry, store, storeStream, publish, title } from "./content";
 import { thumb, uploadThumb, warmThumb } from "./thumbs";
 import { session, sessionCookie, auth, keys, type VerifyGoogle } from "./auth";
 import { organize, suggestLimit } from "./organize";
-import { connectDevice } from "./devices";
+import { connectDevice, signed } from "./devices";
 import { cubby } from "./cubby";
 import {
   authorizeItem,
@@ -87,15 +89,18 @@ async function listDesktopDownloads(e: Env) {
   });
 }
 
+function ownedRows(e: Env, u: Account) {
+  return all<Item>(
+    e,
+    `SELECT id,kind,name,original,type,size,updated,revision,parent,color,alias,star,shared,trashed,thumb
+        FROM items WHERE account=? ORDER BY updated DESC`,
+    u.id,
+  );
+}
 async function list(e: Env, u: Account) {
   const [rows, passkeys, domains, archive, outgoing, sharedWithMe, desktopDownloads, craft] =
     await Promise.all([
-      all<Item>(
-        e,
-        `SELECT id,kind,name,original,type,size,updated,revision,parent,color,alias,star,shared,trashed,thumb
-        FROM items WHERE account=? ORDER BY updated DESC`,
-        u.id,
-      ),
+      ownedRows(e, u),
       keys(e, u.id),
       all<{ label: string }>(e, "SELECT label FROM domains ORDER BY label"),
       sql(
@@ -178,7 +183,8 @@ function folder(
     iso(),
   );
 }
-async function folders(r: Request, e: Env, u: Account) {
+type DriveUser = Account & { ownerOnly?: boolean };
+async function folders(r: Request, e: Env, u: DriveUser) {
   const { parent = "", paths } = await input<{
     parent: string;
     paths: string[];
@@ -228,7 +234,7 @@ type Edit = {
   color?: string;
   value?: boolean;
 };
-async function edit(r: Request, e: Env, u: Account) {
+async function edit(r: Request, e: Env, u: DriveUser) {
   const {
     action,
     ids,
@@ -275,7 +281,7 @@ async function edit(r: Request, e: Env, u: Account) {
       ids.every((v) => typeof v === "string") &&
       new Set(ids).size === ids.length,
   );
-  if (action === "rename" && ids.length === 1) {
+  if (!u.ownerOnly && action === "rename" && ids.length === 1) {
     const { item, role } = await authorizeItem(e, u, ids[0], "editor");
     check(!item.trashed, 409, "Restore this item first.");
     if (role !== "owner") {
@@ -320,6 +326,13 @@ async function edit(r: Request, e: Env, u: Account) {
       params.push(Number(value));
       break;
     case "move":
+      if (u.ownerOnly) await destination(e, u, parent);
+      if (u.ownerOnly && name) {
+        check(ids.length === 1 && label(name));
+        set = "parent=?,name=?";
+        params.push(parent, name.trim());
+        break;
+      }
       set = "parent=?";
       params.push(parent);
       break;
@@ -383,16 +396,33 @@ async function edit(r: Request, e: Env, u: Account) {
   );
   return ok();
 }
-async function destination(e: Env, u: Account, parent: string) {
+async function destination(e: Env, u: DriveUser, parent: string) {
   check(typeof parent === "string", 400, "Choose an existing folder.");
   if (!parent) {
+    return { targetAccount: u.id, ownerTag: "web:" + u.id };
+  }
+  if (u.ownerOnly) {
+    check(
+      await sql(
+        e,
+        "SELECT id FROM items WHERE id=? AND account=? AND kind='folder' AND trashed=0",
+        parent,
+        u.id,
+      ).first(),
+      404,
+      "Folder unavailable.",
+    );
     return { targetAccount: u.id, ownerTag: "web:" + u.id };
   }
   const { item } = await authorizeItem(e, u, parent, "editor").catch((err) => {
     if (err instanceof HttpError && err.status === 403) throw err;
     throw new HttpError(409, "Choose an existing folder.");
   });
-  check(item.kind === "folder" && !item.trashed, 400, "Choose an existing folder.");
+  check(
+    item.kind === "folder" && !item.trashed,
+    400,
+    "Choose an existing folder.",
+  );
   return {
     targetAccount: item.account,
     ownerTag: item.account === u.id ? "web:" + u.id : "shared:" + u.id,
@@ -401,9 +431,10 @@ async function destination(e: Env, u: Account, parent: string) {
 async function upload(
   r: Request,
   e: Env,
-  u: Account,
+  u: DriveUser,
   url: URL,
   ctx?: ExecutionContext,
+  verified?: { body: Uint8Array; sha: string },
 ) {
   const name = url.searchParams.get("name"),
     kind = url.searchParams.get("kind"),
@@ -423,6 +454,14 @@ async function upload(
     target.ownerTag,
     parent,
   );
+  // Device uploads already have a bounded, signature-verified buffer.
+  // Only web requests still need to stream and hash the incoming body.
+  if (verified) {
+    i.sha = verified.sha;
+    const saved = await store(e, i, verified.body);
+    warmThumb(e, saved, ctx);
+    return json({ id: i.id }, 201);
+  }
   if (kind === "file" && r.body) {
     const rawLen = r.headers.get("Content-Length");
     if (rawLen != null && /^\d+$/.test(rawLen.trim())) {
@@ -499,7 +538,7 @@ async function multipartPut(r: Request, e: Env, url: URL) {
 async function multipart(
   r: Request,
   e: Env,
-  u: Account,
+  u: DriveUser,
   url: URL,
   ctx?: ExecutionContext,
 ) {
@@ -568,6 +607,7 @@ async function multipart(
     row.data,
   );
   const chunkSize = savedPartBytes || partBytes;
+  check(!u.ownerOnly || item.account === u.id, 404, "Upload unavailable.");
   const m = e.BUCKET.resumeMultipartUpload(item.blob, uploadId);
   const count = Math.ceil(item.size / chunkSize);
   if (action === "put") {
@@ -733,5 +773,113 @@ export async function drive(
   if (path === "/api/upload") return upload(r, e, u, url, ctx);
   if (path.startsWith("/api/parts/")) return multipart(r, e, u, url, ctx);
   if (path.startsWith("/api/thumb/")) return uploadThumb(r, e, u, path.slice(11));
+  throw new HttpError(404, "Not found.");
+}
+
+// Signature v1 covers pathname and body only. Never forward caller query
+// parameters, cookies or content headers to the web handlers.
+export async function deviceDrive(
+  r: Request,
+  e: Env,
+  path: string,
+  ctx?: ExecutionContext,
+) {
+  const [op, a, b, extra] = path.slice("/api/drive/".length).split("/");
+  const read = op === "library" || op === "download";
+  check(r.method === (read ? "GET" : "POST") && extra === undefined, 400);
+  const body = await bytes(
+    r,
+    op === "upload" || op === "put" ? partBytes : 128 << 10,
+  );
+  const sha = await digest(body);
+  const { key } = await signed(r, e, sha);
+  check(
+    key.account,
+    403,
+    "Drive requires an account-linked device. Run auth login.",
+  );
+  const u: DriveUser = {
+    id: key.account,
+    email: "",
+    created: 0,
+    ownerOnly: true,
+  };
+  if (op === "library") {
+    const [rows, shares] = await Promise.all([
+      ownedRows(e, u),
+      listOutgoingShares(e, u),
+    ]);
+    return json({
+      partBytes,
+      maxDriveFile,
+      items: rows.map((i) => ({
+        ...i,
+        star: !!i.star,
+        shared: !!i.shared,
+        trashed: !!i.trashed,
+        thumb: !!i.thumb,
+        url: visible(i) ? itemURL(e, i) : "",
+        sharedWith: shares.get(i.id) || [],
+      })),
+    });
+  }
+  if (op === "download") {
+    const i = found(
+      await sql(
+        e,
+        "SELECT * FROM items WHERE id=? AND account=? AND trashed=0 AND kind!='folder'",
+        a || "",
+        u.id,
+      ).first<Item>(),
+    );
+    const obj = found(await e.BUCKET.get(i.blob));
+    return new Response(obj.body, {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(obj.size),
+        "Cache-Control": "private, no-store, no-transform",
+      },
+    });
+  }
+  const url = new URL("/api/parts/" + op, e.DRIVE_URL);
+  const post = new Request(url, {
+    method: "POST",
+    body,
+    headers: { "Content-Length": String(body.length) },
+  });
+  if (op === "edit") return edit(post, e, u);
+  if (op === "folders") return folders(post, e, u);
+  if (op === "grant" || op === "revoke") {
+    const { item } = parse<{ item: string }>(body);
+    check(
+      typeof item === "string" &&
+        (await sql(
+          e,
+          "SELECT id FROM items WHERE id=? AND account=?",
+          item,
+          u.id,
+        ).first()),
+      404,
+      "Item unavailable.",
+    );
+    return shareEndpoints(
+      post,
+      e,
+      u,
+      op === "grant" ? "/api/shares/add" : "/api/shares/remove",
+    );
+  }
+  if (op === "upload") {
+    check(a && b);
+    url.searchParams.set("parent", a === "root" ? "" : a);
+    url.searchParams.set("name", unescapePath(b));
+    url.searchParams.set("kind", "file");
+    return upload(r, e, u, url, ctx, { body, sha });
+  }
+  if (["start", "put", "finish", "abort"].includes(op)) {
+    url.searchParams.set("id", a || "");
+    url.searchParams.set("part", b || "");
+    return multipart(post, e, u, url, ctx);
+  }
   throw new HttpError(404, "Not found.");
 }

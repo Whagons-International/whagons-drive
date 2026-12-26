@@ -14,6 +14,7 @@ import {
   unescapePath,
   itemURL,
 } from "./core";
+import { deviceDrive } from "./drive";
 import { entry, store, title } from "./content";
 import { thumbKey, warmThumb } from "./thumbs";
 import { manageKeys, pairing, signed } from "./devices";
@@ -59,6 +60,7 @@ export async function cli(
   path: string,
   ctx?: ExecutionContext,
 ) {
+  if (path.startsWith("/api/drive/")) return deviceDrive(r, e, path, ctx);
   if (path.startsWith("/api/auth/device/")) return pairing(r, e, path);
   const file = path.startsWith("/api/files/"),
     page = path === "/api/pages" || path.startsWith("/api/pages/");

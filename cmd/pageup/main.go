@@ -33,7 +33,11 @@ const fileTransferTimeout = 30 * time.Minute
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "pageup:", err)
+		if _, ok := err.(driveJSONError); ok {
+			json.NewEncoder(os.Stderr).Encode(map[string]string{"error": err.Error()})
+		} else {
+			fmt.Fprintln(os.Stderr, "pageup:", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -48,6 +52,8 @@ func run(args []string) error {
 		return errors.New("missing HTML file")
 	}
 	switch args[0] {
+	case "drive":
+		return command.runDrive(args[1:])
 	case "profile":
 		return runProfile(args[1:])
 	case "auth":
@@ -967,7 +973,9 @@ func printJSON(value any) error {
 
 func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, `pageup — publish a page or file to anyone with its link
-Use https://drive.whagons.com for private uploads.
+Use pageup drive upload for private uploads.
+
+`+driveHelp+`
 
 Publishing profiles (place --profile first):
   pageup --profile whagons <command or file>
