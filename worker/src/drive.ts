@@ -434,6 +434,7 @@ async function upload(
   u: DriveUser,
   url: URL,
   ctx?: ExecutionContext,
+  verified?: { body: Uint8Array; sha: string },
 ) {
   const name = url.searchParams.get("name"),
     kind = url.searchParams.get("kind"),
@@ -453,6 +454,14 @@ async function upload(
     target.ownerTag,
     parent,
   );
+  // Device uploads already have a bounded, signature-verified buffer.
+  // Only web requests still need to stream and hash the incoming body.
+  if (verified) {
+    i.sha = verified.sha;
+    const saved = await store(e, i, verified.body);
+    warmThumb(e, saved, ctx);
+    return json({ id: i.id }, 201);
+  }
   if (kind === "file" && r.body) {
     const rawLen = r.headers.get("Content-Length");
     if (rawLen != null && /^\d+$/.test(rawLen.trim())) {
@@ -465,7 +474,7 @@ async function upload(
       if (len > 0) {
         const saved = await storeStream(e, i, r.body, len);
         warmThumb(e, saved, ctx);
-        return json(u.ownerOnly ? { id: i.id } : { id }, 201);
+        return json({ id }, 201);
       }
     }
   }
@@ -486,7 +495,7 @@ async function upload(
   i.sha = await digest(b);
   const saved = await store(e, i, b);
   warmThumb(e, saved, ctx, kind === "file" ? undefined : b);
-  return json(u.ownerOnly ? { id: i.id } : { id }, 201);
+  return json({ id }, 201);
 }
 type Pending = { item: Item; uploadId: string; partBytes?: number };
 async function multipartPut(r: Request, e: Env, url: URL) {
@@ -782,7 +791,8 @@ export async function deviceDrive(
     r,
     op === "upload" || op === "put" ? partBytes : 128 << 10,
   );
-  const { key } = await signed(r, e, await digest(body));
+  const sha = await digest(body);
+  const { key } = await signed(r, e, sha);
   check(
     key.account,
     403,
@@ -864,7 +874,7 @@ export async function deviceDrive(
     url.searchParams.set("parent", a === "root" ? "" : a);
     url.searchParams.set("name", unescapePath(b));
     url.searchParams.set("kind", "file");
-    return upload(post, e, u, url, ctx);
+    return upload(r, e, u, url, ctx, { body, sha });
   }
   if (["start", "put", "finish", "abort"].includes(op)) {
     url.searchParams.set("id", a || "");
