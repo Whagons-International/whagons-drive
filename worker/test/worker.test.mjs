@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile, readFile, mkdir, rename } from "node:fs/promise
 import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import path from "node:path";
 import { zipSync, unzipSync } from "fflate";
 
@@ -249,6 +249,129 @@ test("Pageup Worker", async (t) => {
           "approved",
         );
         assert.match(await cli("doctor"), /ok/);
+        async function driveChecks() {
+          const runDrive = async (...args) =>
+            JSON.parse(await cli("drive", ...args, "--json"));
+          const folder = await runDrive("mkdir", "/Device files");
+          await writeFile(dir + "/private + ü.txt", "confidential");
+          const file = await runDrive("upload", "private + ü.txt", folder.id);
+          assert.equal(file.visibility, "private");
+          assert.equal(file.url, "");
+          assert.equal(file.path, "/Device files/private + ü.txt");
+          assert.equal((await runDrive("ls", folder.path))[0].id, file.id);
+          assert.equal((await runDrive("search", "private + ü"))[0].id, file.id);
+          assert.equal(await cli("drive", "download", file.path, "-"), "confidential");
+          assert.equal(
+            (await request(base + "/api/drive/download/" + file.id)).status,
+            401,
+          );
+          await runDrive("grant", folder.id, "bob@example.org", "editor");
+          assert.equal(
+            (await request(drive + "/content/" + file.id, null, bob)).status,
+            200,
+          );
+
+          // Bypass CLI resolution: even an admin key with web editor access
+          // cannot use the device endpoints to operate on Alice's items.
+          const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+          const pub = publicKey.export({ format: "jwk" }).x;
+          const key = createHash("sha256")
+            .update(Buffer.from(pub, "base64url"))
+            .digest("hex")
+            .slice(0, 16);
+          await db
+            .prepare("INSERT INTO devices VALUES (?, 'bob-device', ?, 'admin', ?, ?)")
+            .bind(key, pub, account("bob"), new Date().toISOString())
+            .run();
+          const signedDrive = async (route, data) => {
+            const pathname = "/api/drive/" + route;
+            const body = data ? JSON.stringify(data) : undefined;
+            const method = data ? "POST" : "GET";
+            const nonce = randomUUID().replace(/(?<=^.{14})4/, "7");
+            const timestamp = String(Math.floor(Date.now() / 1000));
+            const hash = createHash("sha256")
+              .update(body || "")
+              .digest("hex");
+            const msg = [
+              "pageup-signature-v1",
+              method,
+              pathname,
+              timestamp,
+              nonce,
+              hash,
+            ].join("\n");
+            return mf.dispatchFetch(base + pathname, {
+              method,
+              body,
+              headers: {
+                "X-Pageup-Key": key,
+                "X-Pageup-Nonce": nonce,
+                "X-Pageup-Timestamp": timestamp,
+                "X-Pageup-Signature": sign(null, Buffer.from(msg), privateKey).toString(
+                  "base64url",
+                ),
+              },
+            });
+          };
+          assert.equal((await signedDrive("download/" + file.id)).status, 404);
+          assert.equal(
+            (
+              await signedDrive("edit", {
+                action: "rename",
+                ids: [file.id],
+                name: "other",
+              })
+            ).status,
+            404,
+          );
+          assert.equal(
+            (await signedDrive("folders", { parent: folder.id, paths: ["other"] }))
+              .status,
+            404,
+          );
+          assert.equal(
+            (await (await signedDrive("library")).json()).items.some(
+              (i) => i.id === file.id,
+            ),
+            false,
+          );
+          await db.prepare("UPDATE devices SET account='' WHERE id=?").bind(key).run();
+          assert.equal((await signedDrive("library")).status, 403);
+          await db.prepare("DELETE FROM devices WHERE id=?").bind(key).run();
+          await runDrive("revoke", folder.id, "bob@example.org");
+          const shared = await runDrive("share", file.id);
+          assert.equal(await (await request(shared.url)).text(), "confidential");
+          await runDrive("unshare", file.id);
+          assert.equal((await request(shared.url)).status, 404);
+          await assert.rejects(runDrive("trash", folder.id));
+          assert.equal(
+            (await runDrive("mv", file.id, "/", "--name", "moved.txt")).path,
+            "/moved.txt",
+          );
+          assert.equal((await runDrive("trash", file.id)).trashed, true);
+          assert.equal((await runDrive("restore", file.id)).trashed, false);
+          const sub = await runDrive("mkdir", "Nested", folder.id);
+          assert.equal(sub.path, "/Device files/Nested");
+          assert.equal((await runDrive("stat", sub.path)).id, sub.id);
+          await runDrive("delete", sub.id);
+          const linked = await runDrive(
+            "upload",
+            "private + ü.txt",
+            "--name",
+            "linked.txt",
+            "--visibility",
+            "unlisted",
+          );
+          assert.equal(await cli("drive", "download", linked.id, "-"), "confidential");
+          assert.equal((await request(linked.url)).status, 200);
+          await runDrive("unshare", linked.id);
+          const large = randomBytes((16 << 20) + 19);
+          await writeFile(dir + "/large.bin", large);
+          const big = await runDrive("upload", "large.bin");
+          await runDrive("download", big.id, "copy.bin");
+          assert.ok(large.equals(await readFile(dir + "/copy.bin")));
+        }
+        await driveChecks();
         await writeFile(dir + "/page.html", "<title>Sample</title>A");
         const url = await cli("page.html");
         assert.match(await (await request(url)).text(), /Sample/);

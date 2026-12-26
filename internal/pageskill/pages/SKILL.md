@@ -1,11 +1,33 @@
 ---
 name: pages
-description: Create, update, and publish self-contained HTML artifacts and small HTML-only sites, and share files such as screenshots, images, PDFs, logs, data exports, archives, and recordings, through the authenticated Whagons Pageup CLI at pageup.whagons.com. Use for project reports, handoffs, demos, dashboards, comparisons, other HTML meant for human review, and any file a person or agent needs a link to.
+description: Browse, search and manage private Whagons Drive files and folders. Create, update, and publish self-contained HTML artifacts and small HTML-only sites, and share files such as screenshots, images, PDFs, logs, data exports, archives, and recordings, through the authenticated Whagons Pageup CLI at pageup.whagons.com. Use for project reports, handoffs, demos, dashboards, comparisons, other HTML meant for human review, and any file a person or agent needs a link to.
 ---
 
 # Pages
 
 Use Pageup to turn HTML into an unlisted, shareable URL, or to share any other file by link. A single standalone HTML file is the default for pages; a small directory is available when the artifact genuinely benefits from multiple HTML pages. Treat creating, updating, and deleting as authenticated, and viewing as public to anyone who has the URL.
+
+## Private Whagons Drive
+
+Use the account-linked device key for the owner’s library. Use `pageup-whagons drive --help` for all commands. The examples also work with the binary named `pageup`.
+
+```sh
+pageup-whagons drive ls / --recursive --kind file --sort updated --desc --json
+pageup-whagons drive search "meeting" --json
+pageup-whagons drive mkdir /Recordings --json
+pageup-whagons drive upload meeting.mp4 /Recordings --json
+pageup-whagons drive stat /Recordings/meeting.mp4 --json
+pageup-whagons drive download /Recordings/meeting.mp4 ./copy.mp4 --json
+pageup-whagons drive mv /Recordings/meeting.mp4 / --name review.mp4 --json
+pageup-whagons drive rename /review.mp4 final.mp4 --json
+pageup-whagons drive trash /final.mp4 --json
+pageup-whagons drive ls --trashed --json
+pageup-whagons drive restore /final.mp4 --json
+```
+
+Use the full returned ID when names repeat. Lists and searches return arrays. Changes return the updated item. Download to a new path or use `-` to stream bytes to stdout (JSON goes to stderr in that case). Drive delete means trash and requires empty folders. Restoring does not re-enable a public link.
+
+Keep files private unless sharing was requested. For an unlisted link, use `drive share ITEM --json` and read `url`, or upload with `--visibility unlisted`. Anyone with that URL can read it. Disable it with `drive unshare ITEM`. Separately, use `drive grant ITEM EMAIL viewer` (or `editor`) and `drive revoke ITEM EMAIL` for direct email access. Folder grants apply to descendants, including new private uploads. Check parent grants as well as the item's `sharedWith` before assuming exclusive access.
 
 ## Install and authenticate
 
@@ -30,7 +52,7 @@ pageup-whagons auth login
 pageup-whagons doctor
 ```
 
-`pageup-whagons auth login` opens a browser. On an SSH or headless machine, use `pageup-whagons auth login --no-open`. It prints `https://drive.whagons.com/auth` and a short device code to enter on a computer with a browser. Keep the remote command running until approval completes. Approve the device from your signed-in account at [Pageup Drive](https://drive.whagons.com). Search the library by page title, filename, UUID, or an old personal link. Browser uploads start private. CLI uploads are public to anyone with the link. You can sign in with Google or a previously enrolled Pageup passkey. Pageup stores a revocable device key after login and does not retain the Google token.
+`pageup-whagons auth login` opens a browser. On an SSH or headless machine, use `pageup-whagons auth login --no-open`. It prints `https://drive.whagons.com/auth` and a short device code to enter on a computer with a browser. Keep the remote command running until approval completes. Approve the device from your signed-in account at [Pageup Drive](https://drive.whagons.com). Search the library by page title, filename, UUID, or an old personal link. Browser uploads start private. Publishing commands create public links. Drive uploads default to private. You can sign in with Google or a previously enrolled Pageup passkey. Pageup stores a revocable device key after login and does not retain the Google token.
 
 The drive indexes published files and page titles automatically. Use a descriptive HTML title so the owner can search for the page later.
 
@@ -115,7 +137,7 @@ pageup-whagons delete FILE_URL
 
 An update keeps the file name unless `--name` is given; after a rename the old URL redirects to the new one. Only the key that shared a file, or an admin, can update or delete it. The server enforces a per-file size limit and reports it in the error when a file is too large.
 
-Files are public to anyone with the URL. Never share credentials, private keys, `.env` files, or logs that may contain secrets. If something sensitive is shared by mistake, delete it immediately with `pageup-whagons delete`.
+Files published with the file command are public to anyone with the URL. Never share credentials, private keys, `.env` files, or logs that may contain secrets. If something sensitive is shared by mistake, delete it immediately with `pageup-whagons delete`.
 
 ## Verify and hand off
 

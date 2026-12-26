@@ -1,6 +1,6 @@
 # Whagons Drive
 
-[Open Whagons Drive](https://drive.whagons.com) to store and sync files, collaborate on documents, organize projects in folders, and manage [published sites](https://drive.whagons.com/#sites). The browser saves uploads privately until you share them with teammates or publish a link. The `pageup` CLI publishes unlisted links that anyone with the URL can open.
+[Open Whagons Drive](https://drive.whagons.com) to store and sync files, collaborate on documents, organize projects in folders, and manage [published sites](https://drive.whagons.com/#sites). The browser saves uploads privately until you share them with teammates or publish a link. The `pageup` publishing commands create unlisted links that anyone with the URL can open.
 
 The Whagons Cloudflare Worker serves the library and public links on separate origins. It uses a private R2 bucket for bytes and D1 for accounts, the catalog and access controls. The former personal service is offline. Paste an old URL into Drive search to find the imported item and copy its Whagons link.
 
@@ -15,6 +15,21 @@ The Whagons Cloudflare Worker serves the library and public links on separate or
 - In **My drive**, select loose files and choose **Organize** to get suggestions from Jev. The first confirmation sends cleaned file and folder labels and media types. The second lets you change or skip destinations before moving anything. Each batch handles up to 30 files. Files already in folders stay put.
 - Choose **Appearance** for light mode, dark mode or the system setting. Whagons Drive remembers your choice in this browser.
 - Trash disables sharing. Restoring keeps the item private. Only empty folders can be trashed. Trash is retained and counts toward storage. CLI file deletion still removes the underlying file.
+
+## Drive from a terminal
+
+An account-linked device from `pageup auth login` can manage its owner’s entire library, including private items. Treat the device key as access to that library. Standalone publishing keys have no Drive access, even with the admin role. Items owned by others stay outside this API, including folders shared with you as an editor.
+
+```sh
+pageup drive mkdir /Videos
+pageup drive upload demo.mp4 /Videos --json
+pageup drive ls /Videos --recursive --sort size --desc --json
+pageup drive search demo --json
+pageup drive download /Videos/demo.mp4 ./copy.mp4
+pageup drive --help
+```
+
+Drive uploads default to private and support multipart transfers up to 5 GiB. Folder email grants still apply. Use `drive share ITEM` to publish an unlisted link and `drive unshare ITEM` to disable it. Use `drive grant ITEM EMAIL viewer` or `drive revoke ITEM EMAIL` for email access. Use full IDs for ambiguous paths. `drive delete` moves items to trash, while the original top-level `delete` permanently deletes hosted files.
 
 ## PR artifacts
 
